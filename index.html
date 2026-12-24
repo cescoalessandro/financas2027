@@ -368,7 +368,12 @@ const pedidos = {};
 addEventListener('message', e => {
   if (!ORIGEM_PONTE.test(e.origin)) return;
   const m = e.data || {};
-  if (m.ponte === 'pronta') { ponte = e.source; ponteOrigem = e.origin; S.semPonte = false; if (ponteOk) ponteOk(); return; }
+  if (m.ponte === 'pronta') {
+    const nova = !ponte, falhou = S.semPonte;
+    ponte = e.source; ponteOrigem = e.origin; S.semPonte = false;
+    if (ponteOk) ponteOk(); else if (nova && (falhou || !D)) carrega().then(() => sincroniza());
+    return;
+  }
   const p = pedidos[m.id]; if (!p) return; delete pedidos[m.id];
   m.ok ? p.ok(m.r) : p.no(new Error(m.erro));
 });
@@ -384,13 +389,41 @@ function abrePonte() {
       if (ponte) return;
       ponteProm = null; ponteOk = null;
       const e = new Error(navigator.onLine ? 'Não consegui conectar à planilha.' : 'Sem internet'); e.semRede = true;
-      if (navigator.onLine) { S.semPonte = true; if (D) render(); }
+      if (navigator.onLine) { S.semPonte = true; if (D) render(); else telaConexao(); }
       no(e);
     }, 25000);
   });
   return ponteProm;
 }
 function conectaJanela() { window.open(PONTE_URL + '&janela=1', 'fin2027-ponte', 'width=460,height=640'); }
+const APP_URL = PONTE_URL.replace('?ponte=1', '');
+/* Sem nenhum dado guardado neste aparelho e sem conseguir falar com a planilha: explica e oferece os caminhos,
+ * em vez de deixar a tela vazia (primeiro acesso de alguém que ainda não autorizou o app). */
+function telaConexao(msg) {
+  if (D) { render(); return; }
+  $('#titulo').textContent = 'Finanças 2027';
+  $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-painel'));
+  const carregando = msg === 'carregando';
+  setSync(carregando, carregando ? 'Conectando à planilha…' : 'Não conectou à planilha');
+  $('#v-painel').innerHTML = carregando
+    ? `<div class="grid"><div class="card" style="--i:0"><h2>Conectando à planilha…</h2><div class="sub">Na primeira vez neste aparelho pode levar alguns segundos.</div></div></div>`
+    : `<div class="grid"><div class="card" style="--i:0">
+    <h2>Conectar à planilha</h2>
+    <div class="sub" style="margin-bottom:10px">O app ainda não conseguiu ler a planilha neste aparelho. Na primeira vez, cada pessoa precisa autorizar o app com a própria conta Google.</div>
+    ${msg ? `<div class="hint" style="color:#f08a8b;margin-bottom:6px">${esc(msg)}</div>` : ''}
+    <ol style="margin:8px 0 0 18px;padding:0;color:var(--text2);font-size:14px;line-height:1.6">
+      <li>Toque em <b>Autorizar</b>, entre com a sua conta Google e toque em <b>Permitir</b>. Quando o app abrir nessa página, pode fechá-la.</li>
+      <li>Volte para cá e toque em <b>Tentar de novo</b>.</li>
+    </ol>
+    <div class="acts"><button class="btn ghost" data-act="autorizar">Autorizar</button><button class="btn" data-act="reconectar">Tentar de novo</button></div>
+    <div class="hint" style="margin-top:12px">Se continuar sem carregar, toque em <button data-act="conectar" style="color:var(--s1);font:inherit;text-decoration:underline;padding:0;background:none">conectar por uma janela</button>. Se você usa mais de uma conta Google neste navegador, deixe entrada só a conta que tem a planilha.</div>
+  </div></div>`;
+}
+function reconecta() {
+  ponte = null; ponteProm = null; ponteOk = null; S.semPonte = false;
+  telaConexao('carregando');
+  carrega().then(() => sincroniza());
+}
 const api = (fn, ...a) => {
   if (!navigator.onLine) { const e = new Error('Sem internet'); e.semRede = true; return Promise.reject(e); }
   return abrePonte().then(() => new Promise((ok, no) => {
@@ -401,7 +434,7 @@ const api = (fn, ...a) => {
 };
 function bannerConexao() {
   if (!S.semPonte || !navigator.onLine) return '';
-  return `<div class="card fila-bn" style="--i:0"><div><b>Conectar à planilha</b><span>O navegador não deixou o app falar com a planilha sozinho. Toque em Conectar e entre com sua conta Google, se ele pedir.</span></div><button class="btn ghost" data-act="conectar">Conectar</button></div>`;
+  return `<div class="card fila-bn" style="--i:0"><div><b>Conectar à planilha</b><span>O app não conseguiu falar com a planilha. Toque em Autorizar, entre com sua conta Google e permita; depois volte e toque em Tentar de novo.</span></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" data-act="autorizar">Autorizar</button><button class="btn ghost" data-act="conectar">Janela</button><button class="btn" data-act="reconectar">Tentar de novo</button></div></div>`;
 }
 /* ---------- sem internet: fila local de lançamentos ----------
  * Lançamento novo feito sem conexão fica guardado neste aparelho (localStorage) e sobe sozinho quando a internet volta.
@@ -547,7 +580,15 @@ function carrega() {
   return api('getDados').then(recebe).catch(erro);
 }
 function erro(e) {
-  if (semRede(e)) { setSyncFila(); if (!FILA.length) setSync(false, 'Sem internet · mostrando os dados guardados'); return; }
+  if (!D) {
+    if (!navigator.onLine) {
+      setSync(false, 'Sem internet');
+      $('#v-painel').innerHTML = `<div class="grid"><div class="card" style="--i:0"><h2>Sem internet</h2><div class="sub">Na primeira vez o app precisa de internet para baixar os dados da planilha. Depois disso, ele abre mesmo sem conexão.</div><div class="acts"><button class="btn" data-act="reconectar">Tentar de novo</button></div></div></div>`;
+      return;
+    }
+    return telaConexao(semRede(e) ? '' : ((e && e.message) || String(e)));
+  }
+  if (semRede(e)) { setSyncFila(); if (!FILA.length) setSync(false, navigator.onLine ? 'Não conectou à planilha' : 'Sem internet · mostrando os dados guardados'); return; }
   setSync(false, 'Sem conexão com a planilha');
   toast((e && e.message) || String(e), true);
 }
@@ -555,6 +596,7 @@ function inicio() {
   const h = new Date();
   S.mes = h.getFullYear() === 2027 ? h.getMonth() : 0;
   try { const c = localStorage.getItem('fin2027'); if (c) { D = JSON.parse(c); mesclaFila(); render(); } } catch (e) {}
+  if (!D) telaConexao('carregando');
   if (new URLSearchParams(location.search).get('tela') === 'lancar') { sessionStorage.setItem('fin-aberto', '1'); if (D) abreIA(); else setTimeout(abreIA, 50); }   // atalho: ?tela=lancar abre direto o lançamento pela IA
   addEventListener('online', () => { toast('Internet de volta.'); carrega().then(() => sincroniza()); });
   addEventListener('offline', () => setSyncFila());
@@ -1115,6 +1157,8 @@ document.addEventListener('click', e => {
   else if (d.act === 'fecha') fecha();
   else if (d.act === 'fila') abreFila();
   else if (d.act === 'conectar') conectaJanela();
+  else if (d.act === 'autorizar') window.open(APP_URL, '_blank');
+  else if (d.act === 'reconectar') reconecta();
   else if (d.act === 'sincroniza') sincroniza(true);
   else if (d.descarta) {
     if (!t.dataset.certo) { t.dataset.certo = '1'; t.style.color = '#f08a8b'; return toast('Toque de novo no × para descartar este lançamento guardado.'); }
