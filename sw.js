@@ -1,7 +1,7 @@
 /* Finanças 2027 — guarda o app neste aparelho para abrir sem internet.
  * A página abre na hora do que está guardado e, se houver internet, busca a versão nova para a próxima vez.
  * A conexão com a planilha (Google) nunca passa pelo cache. */
-const V = 'fin2027-v2';
+const V = 'fin2027-v3';
 const EXT = 'fin2027-ext';
 const BASE = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 

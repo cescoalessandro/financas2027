@@ -391,12 +391,14 @@ function abrePonte() {
       const e = new Error(navigator.onLine ? 'Não consegui conectar à planilha.' : 'Sem internet'); e.semRede = true;
       if (navigator.onLine) { S.semPonte = true; if (D) render(); else telaConexao(); }
       no(e);
-    }, 25000);
+    }, IOS ? 12000 : 25000);
   });
   return ponteProm;
 }
 function conectaJanela() { window.open(PONTE_URL + '&janela=1', 'fin2027-ponte', 'width=460,height=640'); }
 const APP_URL = PONTE_URL.replace('?ponte=1', '');
+/* iPad e iPhone (Safari, e também o Chrome deles) bloqueiam o login do Google dentro da ponte escondida. */
+const IOS = /iP(ad|hone|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 /* Sem nenhum dado guardado neste aparelho e sem conseguir falar com a planilha: explica e oferece os caminhos,
  * em vez de deixar a tela vazia (primeiro acesso de alguém que ainda não autorizou o app). */
 function telaConexao(msg) {
@@ -405,6 +407,15 @@ function telaConexao(msg) {
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-painel'));
   const carregando = msg === 'carregando';
   setSync(carregando, carregando ? 'Conectando à planilha…' : 'Não conectou à planilha');
+  if (!carregando && IOS) {
+    $('#v-painel').innerHTML = `<div class="grid"><div class="card" style="--i:0">
+    <h2>No iPad e no iPhone, abra pelo Google</h2>
+    <div class="sub" style="margin-bottom:10px">O iPad não deixa este app entrar na sua conta Google por dentro, então ele não consegue ler a planilha aqui. O mesmo Finanças 2027, pelo endereço do Google, funciona normalmente; só não abre sem internet.</div>
+    <div class="acts"><button class="btn" data-act="abrir-google">Abrir pelo Google</button><button class="btn ghost" data-act="conectar">Tentar por janela</button></div>
+    <div class="hint" style="margin-top:12px">Na primeira vez, o Google pede para entrar com a sua conta e permitir o app. Para deixar na tela inicial, abra pelo Google, toque em Compartilhar e em Adicionar à Tela de Início.</div>
+  </div></div>`;
+    return;
+  }
   $('#v-painel').innerHTML = carregando
     ? `<div class="grid"><div class="card" style="--i:0"><h2>Conectando à planilha…</h2><div class="sub">Na primeira vez neste aparelho pode levar alguns segundos.</div></div></div>`
     : `<div class="grid"><div class="card" style="--i:0">
@@ -1158,6 +1169,7 @@ document.addEventListener('click', e => {
   else if (d.act === 'fila') abreFila();
   else if (d.act === 'conectar') conectaJanela();
   else if (d.act === 'autorizar') window.open(APP_URL, '_blank');
+  else if (d.act === 'abrir-google') location.href = APP_URL;
   else if (d.act === 'reconectar') reconecta();
   else if (d.act === 'sincroniza') sincroniza(true);
   else if (d.descarta) {
