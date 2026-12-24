@@ -399,6 +399,64 @@ function conectaJanela() { window.open(PONTE_URL + '&janela=1', 'fin2027-ponte',
 const APP_URL = PONTE_URL.replace('?ponte=1', '');
 /* iPad e iPhone (Safari, e também o Chrome deles) bloqueiam o login do Google dentro da ponte escondida. */
 const IOS = /iP(ad|hone|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+/* ---------- login do Google no próprio app ----------
+ * No iPad e no iPhone (ou quando a ponte não conecta) o app entra com a conta Google da pessoa e chama as mesmas
+ * funções do Apps Script pela API dele. O login vale 1 hora; depois o app pede de novo (normalmente sem perguntar nada).
+ * Só leva o código público do app (client ID); nenhuma chave secreta fica aqui. */
+const CLIENT_ID = '729668074977-3tvemutoh93qm25i4tdo707qemdg0oha.apps.googleusercontent.com';
+const SCRIPT_ID = 'AKfycbynzeop9WoIhBqk3LxV6089qqAUL7UIkmOQMyo8dViXn7oMevYJSQvz6myqDwPvpSlhHQ';   // implantação "Executável da API" (v15)
+const ESCOPOS = ['https://www.googleapis.com/auth/spreadsheets', 'https://www.googleapis.com/auth/script.external_request', 'https://www.googleapis.com/auth/userinfo.email'];
+const TOKEN_K = 'fin2027-google', ESTADO_K = 'fin2027-login';
+const VOLTA_URL = location.origin + location.pathname.replace(/index\.html$/, '');
+let TOKEN = null; try { TOKEN = JSON.parse(localStorage.getItem(TOKEN_K) || 'null'); } catch (e) { TOKEN = null; }
+let ERRO_LOGIN = '';
+const guardaToken = () => { try { localStorage.setItem(TOKEN_K, JSON.stringify(TOKEN)); } catch (e) {} };
+const tokenOk = () => !!(TOKEN && TOKEN.t && TOKEN.exp > Date.now() + 60000);
+const usaGoogle = () => IOS || !!(TOKEN && TOKEN.usou);
+(function voltaDoGoogle() {
+  const h = location.hash || '';
+  if (h.indexOf('access_token=') < 0 && h.indexOf('error=') < 0) return;
+  const p = new URLSearchParams(h.slice(1));
+  let est = null; try { est = JSON.parse(localStorage.getItem(ESTADO_K) || 'null'); } catch (e) {}
+  localStorage.removeItem(ESTADO_K);
+  history.replaceState(null, '', location.pathname + ((est && est.volta) || ''));
+  if (!est || p.get('state') !== est.st) { ERRO_LOGIN = 'O login não foi concluído. Tente de novo.'; return; }
+  if (p.get('error')) { ERRO_LOGIN = p.get('error') === 'access_denied' ? 'O Google não deu acesso. Confira se a conta é a que tem a planilha e se você tocou em Continuar/Permitir.' : 'O Google recusou o login (' + p.get('error') + ').'; return; }
+  const dados = (p.get('scope') || '').split(' ');
+  if (!ESCOPOS.slice(0, 2).every(x => dados.includes(x))) { ERRO_LOGIN = 'Para funcionar, marque todas as permissões que o Google mostrar (planilhas e serviço externo).'; }
+  TOKEN = { t: p.get('access_token'), exp: Date.now() + (+p.get('expires_in') || 3600) * 1000, usou: true, email: (TOKEN && TOKEN.email) || '' };
+  guardaToken();
+  if (!TOKEN.email) fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: 'Bearer ' + TOKEN.t } })
+    .then(r => r.json()).then(u => { if (u && u.email) { TOKEN.email = u.email; guardaToken(); } }).catch(() => {});
+})();
+function entrarGoogle() {
+  if (!navigator.onLine) { toast('Sem internet. Entre quando a conexão voltar.', true); return; }
+  const st = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  try { localStorage.setItem(ESTADO_K, JSON.stringify({ st, volta: location.search })); localStorage.setItem('fin2027-login-em', String(Date.now())); } catch (e) {}
+  const q = new URLSearchParams({ client_id: CLIENT_ID, redirect_uri: VOLTA_URL, response_type: 'token', scope: ESCOPOS.join(' '), include_granted_scopes: 'true', state: st });
+  if (TOKEN && TOKEN.email) q.set('login_hint', TOKEN.email);
+  location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + q;
+}
+function sairGoogle() { TOKEN = null; localStorage.removeItem(TOKEN_K); location.reload(); }
+function apiGoogle(fn, a) {
+  const precisa = msg => { const e = new Error(msg); e.semRede = true; e.login = true; return e; };
+  if (!tokenOk()) return Promise.reject(precisa('Entre com o Google para falar com a planilha.'));
+  return fetch('https://script.googleapis.com/v1/scripts/' + SCRIPT_ID + ':run', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + TOKEN.t, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ function: fn, parameters: a, devMode: false })
+  }).catch(() => { const e = new Error('Sem conexão com a planilha.'); e.semRede = true; throw e; })
+    .then(r => r.json().catch(() => ({})).then(j => {
+      if (r.status === 401) { TOKEN.t = ''; TOKEN.exp = 0; guardaToken(); throw precisa('O login do Google expirou. Entre de novo.'); }
+      if (j.error) {
+        const d = (j.error.details || [])[0] || {};
+        const e = new Error(d.errorMessage || j.error.message || 'A planilha respondeu com erro.');
+        if (r.status >= 500 || r.status === 429) e.semRede = true;
+        throw e;
+      }
+      return j.response ? j.response.result : undefined;
+    }));
+}
 /* Sem nenhum dado guardado neste aparelho e sem conseguir falar com a planilha: explica e oferece os caminhos,
  * em vez de deixar a tela vazia (primeiro acesso de alguém que ainda não autorizou o app). */
 function telaConexao(msg) {
@@ -407,12 +465,14 @@ function telaConexao(msg) {
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-painel'));
   const carregando = msg === 'carregando';
   setSync(carregando, carregando ? 'Conectando à planilha…' : 'Não conectou à planilha');
-  if (!carregando && IOS) {
+  if (!carregando && usaGoogle()) {
+    setSync(false, 'Entre com o Google');
     $('#v-painel').innerHTML = `<div class="grid"><div class="card" style="--i:0">
-    <h2>No iPad e no iPhone, abra pelo Google</h2>
-    <div class="sub" style="margin-bottom:10px">O iPad não deixa este app entrar na sua conta Google por dentro, então ele não consegue ler a planilha aqui. O mesmo Finanças 2027, pelo endereço do Google, funciona normalmente; só não abre sem internet.</div>
-    <div class="acts"><button class="btn" data-act="abrir-google">Abrir pelo Google</button><button class="btn ghost" data-act="conectar">Tentar por janela</button></div>
-    <div class="hint" style="margin-top:12px">Na primeira vez, o Google pede para entrar com a sua conta e permitir o app. Para deixar na tela inicial, abra pelo Google, toque em Compartilhar e em Adicionar à Tela de Início.</div>
+    <h2>Entrar com o Google</h2>
+    <div class="sub" style="margin-bottom:10px">Entre com a sua conta Google, a mesma que tem acesso à planilha Finanças 2027. Depois disso o app guarda os dados neste aparelho e abre mesmo sem internet.</div>
+    ${ERRO_LOGIN || msg ? `<div class="hint" style="color:#f08a8b;margin-bottom:6px">${esc(ERRO_LOGIN || msg)}</div>` : ''}
+    <div class="acts"><button class="btn" data-act="entrar">Entrar com Google</button></div>
+    <div class="hint" style="margin-top:12px">Na primeira vez o Google mostra o aviso "O Google não verificou este app": toque em <b>Continuar</b> (ou em Avançado e depois em Acessar Finanças 2027) e marque as permissões. Se preferir, <button data-act="abrir-google" style="color:var(--s1);font:inherit;text-decoration:underline;padding:0;background:none">abra pelo endereço do Google</button>.</div>
   </div></div>`;
     return;
   }
@@ -427,7 +487,8 @@ function telaConexao(msg) {
       <li>Volte para cá e toque em <b>Tentar de novo</b>.</li>
     </ol>
     <div class="acts"><button class="btn ghost" data-act="autorizar">Autorizar</button><button class="btn" data-act="reconectar">Tentar de novo</button></div>
-    <div class="hint" style="margin-top:12px">Se continuar sem carregar, toque em <button data-act="conectar" style="color:var(--s1);font:inherit;text-decoration:underline;padding:0;background:none">conectar por uma janela</button>. Se você usa mais de uma conta Google neste navegador, deixe entrada só a conta que tem a planilha.</div>
+    <div class="acts" style="margin-top:10px"><button class="btn ghost" data-act="entrar">Entrar com Google</button></div>
+    <div class="hint" style="margin-top:12px">Se continuar sem carregar, toque em Entrar com Google ou em <button data-act="conectar" style="color:var(--s1);font:inherit;text-decoration:underline;padding:0;background:none">conectar por uma janela</button>. Se você usa mais de uma conta Google neste navegador, deixe entrada só a conta que tem a planilha.</div>
   </div></div>`;
 }
 function reconecta() {
@@ -437,6 +498,7 @@ function reconecta() {
 }
 const api = (fn, ...a) => {
   if (!navigator.onLine) { const e = new Error('Sem internet'); e.semRede = true; return Promise.reject(e); }
+  if (usaGoogle()) return apiGoogle(fn, a);
   return abrePonte().then(() => new Promise((ok, no) => {
     const id = ++seqPonte; pedidos[id] = { ok, no };
     try { ponte.postMessage({ id, fn, args: a }, ponteOrigem); } catch (x) { delete pedidos[id]; ponte = null; const e = new Error('A conexão com a planilha caiu.'); e.semRede = true; no(e); return; }
@@ -444,8 +506,12 @@ const api = (fn, ...a) => {
   }));
 };
 function bannerConexao() {
+  if (usaGoogle()) {
+    if (tokenOk() || !navigator.onLine) return '';
+    return `<div class="card fila-bn" style="--i:0"><div><b>Entre com o Google</b><span>${esc(ERRO_LOGIN || 'O login do Google vale por 1 hora. Entre de novo para atualizar e subir o que estiver guardado.')}</span></div><button class="btn" data-act="entrar">Entrar com Google</button></div>`;
+  }
   if (!S.semPonte || !navigator.onLine) return '';
-  return `<div class="card fila-bn" style="--i:0"><div><b>Conectar à planilha</b><span>O app não conseguiu falar com a planilha. Toque em Autorizar, entre com sua conta Google e permita; depois volte e toque em Tentar de novo.</span></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" data-act="autorizar">Autorizar</button><button class="btn ghost" data-act="conectar">Janela</button><button class="btn" data-act="reconectar">Tentar de novo</button></div></div>`;
+  return `<div class="card fila-bn" style="--i:0"><div><b>Conectar à planilha</b><span>O app não conseguiu falar com a planilha. Toque em Autorizar, entre com sua conta Google e permita; depois volte e toque em Tentar de novo.</span></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn ghost" data-act="autorizar">Autorizar</button><button class="btn ghost" data-act="conectar">Janela</button><button class="btn ghost" data-act="entrar">Entrar com Google</button><button class="btn" data-act="reconectar">Tentar de novo</button></div></div>`;
 }
 /* ---------- sem internet: fila local de lançamentos ----------
  * Lançamento novo feito sem conexão fica guardado neste aparelho (localStorage) e sobe sozinho quando a internet volta.
@@ -599,6 +665,7 @@ function erro(e) {
     }
     return telaConexao(semRede(e) ? '' : ((e && e.message) || String(e)));
   }
+  if (e && e.login) { setSyncFila(); if (!FILA.length) setSync(false, 'Entre com o Google para atualizar'); render(); return; }
   if (semRede(e)) { setSyncFila(); if (!FILA.length) setSync(false, navigator.onLine ? 'Não conectou à planilha' : 'Sem internet · mostrando os dados guardados'); return; }
   setSync(false, 'Sem conexão com a planilha');
   toast((e && e.message) || String(e), true);
@@ -608,6 +675,8 @@ function inicio() {
   S.mes = h.getFullYear() === 2027 ? h.getMonth() : 0;
   try { const c = localStorage.getItem('fin2027'); if (c) { D = JSON.parse(c); mesclaFila(); render(); } } catch (e) {}
   if (!D) telaConexao('carregando');
+  if (usaGoogle() && TOKEN && TOKEN.usou && !tokenOk() && navigator.onLine && !ERRO_LOGIN
+      && Date.now() - (+localStorage.getItem('fin2027-login-em') || 0) > 120000) { entrarGoogle(); return; }
   if (new URLSearchParams(location.search).get('tela') === 'lancar') { sessionStorage.setItem('fin-aberto', '1'); if (D) abreIA(); else setTimeout(abreIA, 50); }   // atalho: ?tela=lancar abre direto o lançamento pela IA
   addEventListener('online', () => { toast('Internet de volta.'); carrega().then(() => sincroniza()); });
   addEventListener('offline', () => setSyncFila());
@@ -1170,6 +1239,8 @@ document.addEventListener('click', e => {
   else if (d.act === 'conectar') conectaJanela();
   else if (d.act === 'autorizar') window.open(APP_URL, '_blank');
   else if (d.act === 'abrir-google') location.href = APP_URL;
+  else if (d.act === 'entrar') entrarGoogle();
+  else if (d.act === 'sair-google') sairGoogle();
   else if (d.act === 'reconectar') reconecta();
   else if (d.act === 'sincroniza') sincroniza(true);
   else if (d.descarta) {
