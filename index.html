@@ -531,7 +531,7 @@ function mesclaFila() {
     const o = it.o, est = it.estado === 'erro' ? 'erro' : 'pendente';
     if (it.tipo === 'despesa') {
       const n = Math.max(1, +o.parcelas || 1), ini = Math.max(1, Math.min(n, +o.parcelaAtual || 1));
-      for (let p = ini; p <= n; p++) D.despesas.push({ id: 'fila:' + it.cid + ':' + p, data: somaMesISO(o.data, p - ini), desc: o.desc, cat: o.cat, valor: +o.valor || 0, forma: o.forma, dequem: o.dequem, fixo: !!o.fixo, parcela: n > 1 ? p + '/' + n : '', pontos: 0, pend: est });
+      for (let p = ini; p <= n; p++) D.despesas.push({ id: 'fila:' + it.cid + ':' + p, data: somaMesISO(o.data, p - ini), fatura: o.fixo ? '' : faturaDe(o.forma, somaMesISO(o.data, p - ini)), desc: o.desc, cat: o.cat, valor: +o.valor || 0, forma: o.forma, dequem: o.dequem, fixo: !!o.fixo, parcela: n > 1 ? p + '/' + n : '', pontos: 0, pend: est });
     } else if (it.tipo === 'receita') {
       const liq = (+o.bruto || 0) * (1 - (+o.pct || 0)) - (+o.fixo || 0);
       D.receitas.push({ id: 'fila:' + it.cid, data: o.data, fonte: o.fonte, desc: o.desc, bruto: +o.bruto || 0, liquido: liq, dizimo: 0, ofertas: 0, disponivel: liq, dequem: o.dequem, pend: est });
@@ -613,7 +613,32 @@ const S = { mes: 0, pessoa: 'Todos', view: 'painel', filtro: 'todos', busca: '',
 const antes = {};   // últimos valores mostrados, para a contagem animada
 
 /* ---------- dados ---------- */
-function doMes(lista, m) { return lista.filter(x => +x.data.slice(0,4) === D.ano && +x.data.slice(5,7) - 1 === m); }
+/* Compra no cartão conta no mês em que a fatura vence (x.fatura); o resto, no mês da própria data. */
+const ref = x => x.fatura || x.data;
+function doMes(lista, m) { return lista.filter(x => { const r = ref(x); return +r.slice(0,4) === D.ano && +r.slice(5,7) - 1 === m; }); }
+/* Melhor dia de compra do cartão no mês m: "8" ou "8; fev 9; mar 7" (exceções por mês), como na Config. */
+const MESES3 = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+function melhorDia(txt, m) {
+  let padrao = 0; const por = {};
+  String(txt == null ? '' : txt).toLowerCase().split(/[;,\n]+/).forEach(p => {
+    const t = p.trim(); if (!t) return;
+    const mm = t.match(/^([a-zç]{3})[a-zç.]*\s*[:=]?\s*(\d{1,2})$/), n = t.match(/^(\d{1,2})$/);
+    if (mm && MESES3.includes(mm[1])) por[MESES3.indexOf(mm[1])] = +mm[2]; else if (n) padrao = +n[1];
+  });
+  const d = por[m] || padrao; return d >= 1 && d <= 31 ? d : 0;
+}
+/* Vencimento da fatura em que cai uma compra no cartão (mesma regra do Apps Script). Sem as datas na Config, devolve ''. */
+function faturaDe(forma, iso) {
+  const f = ((D && D.config && D.config.formas) || []).find(x => x.nome === forma);
+  if (!f || !/cart/i.test(f.tipo || '') || !(f.venc >= 1 && f.venc <= 31) || !/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return '';
+  const [a0, m0, d0] = iso.split('-').map(Number), b0 = melhorDia(f.melhor, m0 - 1);
+  if (!b0) return '';
+  const fm = new Date(a0, m0 - 1 + (d0 >= b0 ? 1 : 0), 1), b1 = melhorDia(f.melhor, fm.getMonth()) || b0;
+  const fecha = new Date(fm.getFullYear(), fm.getMonth(), b1 - 1), ult = (a, m) => new Date(a, m + 1, 0).getDate();
+  let a = fecha.getFullYear(), m = fecha.getMonth(), v = new Date(a, m, Math.min(f.venc, ult(a, m)));
+  if (v <= fecha) { m += 1; v = new Date(a, m, Math.min(f.venc, ult(a, m))); }
+  return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0') + '-' + String(v.getDate()).padStart(2, '0');
+}
 function daPessoa(lista, p) { return p === 'Todos' ? lista : lista.filter(x => x.dequem === p); }
 function resumo(m, p) {
   const rec = daPessoa(doMes(D.receitas, m), p), desp = daPessoa(doMes(D.despesas, m), p);
@@ -821,7 +846,7 @@ function gCategorias(R) {
 }
 function gPontos(R) {
   const fs = D.config.formas.filter(f => f.pts > 0 && f.cot > 0); if (!fs.length) return '';
-  const doAno = daPessoa(D.despesas, S.pessoa).filter(d => +d.data.slice(0, 4) === D.ano), soma = l => l.reduce((t, d) => t + (d.pontos || 0), 0);
+  const doAno = daPessoa(D.despesas, S.pessoa).filter(d => +ref(d).slice(0, 4) === D.ano), soma = l => l.reduce((t, d) => t + (d.pontos || 0), 0);
   return `<div class="card" style="--i:9"><h2>Pontos dos cartões</h2><div class="sub">Calculados pela regra de cada cartão na Config</div><div class="ano">${fs.map(f => `<div><span>${esc(f.nome)}</span><b class="num">${pts(soma(R.desp.filter(d => d.forma === f.nome)))} <small style="font-size:12px;font-weight:600;color:var(--text3)">no mês</small></b><span class="num">${pts(soma(doAno.filter(d => d.forma === f.nome)))} no ano</span></div>`).join('')}</div></div>`;
 }
 function gPessoas() {
@@ -868,7 +893,7 @@ function rCartoes() {
   $('#v-cartoes').innerHTML = `<div class="grid"><div class="card" style="--i:0"><h2>Suas formas de pagamento</h2><div class="sub">Gasto em ${MESL[S.mes].toLowerCase()} por forma, contando o mês da compra · total ${brl(tot)}</div>
     <div class="wallet">${formas.map(f => { const l = R.desp.filter(d => d.forma === f.nome), v = l.reduce((t, d) => t + d.valor, 0);
       return `<div class="wi">${cartaoHTML(f)}<div class="gasto"><span>${l.length} lançamento${l.length === 1 ? '' : 's'}</span><b class="num">${brl(v)}</b></div><div class="track" style="margin-top:8px"><i data-w="${tot > 0 ? Math.max(0, v / tot * 100).toFixed(2) : 0}"></i></div>
-        ${f.pts > 0 && f.cot > 0 ? `<div class="gasto"><span>Pontos no mês</span><b class="num">${pts(l.reduce((t, d) => t + (d.pontos || 0), 0))}</b></div><div class="gasto" style="margin-top:2px"><span>Pontos em ${D.ano}</span><b class="num">${pts(daPessoa(D.despesas, S.pessoa).filter(d => d.forma === f.nome && +d.data.slice(0, 4) === D.ano).reduce((t, d) => t + (d.pontos || 0), 0))}</b></div><div class="hint">${f.pts.toLocaleString('pt-BR')} pt por US$ · dólar a ${brl(f.cot)}${f.bonus ? ' · bônus ' + (f.bonus * 100).toLocaleString('pt-BR') + '%' : ''}</div>` : /cart/i.test(f.tipo || '') ? '<div class="hint">Regra de pontos não preenchida na Config.</div>' : ''}</div>`; }).join('')}</div>
+        ${f.pts > 0 && f.cot > 0 ? `<div class="gasto"><span>Pontos no mês</span><b class="num">${pts(l.reduce((t, d) => t + (d.pontos || 0), 0))}</b></div><div class="gasto" style="margin-top:2px"><span>Pontos em ${D.ano}</span><b class="num">${pts(daPessoa(D.despesas, S.pessoa).filter(d => d.forma === f.nome && +ref(d).slice(0, 4) === D.ano).reduce((t, d) => t + (d.pontos || 0), 0))}</b></div><div class="hint">${f.pts.toLocaleString('pt-BR')} pt por US$ · dólar a ${brl(f.cot)}${f.bonus ? ' · bônus ' + (f.bonus * 100).toLocaleString('pt-BR') + '%' : ''}</div>` : /cart/i.test(f.tipo || '') ? '<div class="hint">Regra de pontos não preenchida na Config.</div>' : ''}</div>`; }).join('')}</div>
     <div class="hint">Os cartões são ilustrações. Os nomes vêm da aba Config da planilha.</div></div></div>`;
 }
 
@@ -878,7 +903,7 @@ const itemDesp = d => ({ t: 'despesa', o: d, titulo: d.desc || d.cat, meta: d.ca
 function itemHTML(i) {
   const o = i.o, rec = i.t === 'receita', inv = !rec && o.cat === D.catInvest;
   return `<button class="item" data-edit="${i.t}:${esc(o.id)}"><div class="av" style="color:${rec ? '#7db7f7' : inv ? '#4fd3ba' : '#f3a071'}">${rec ? IC.down : inv ? IC.grow : IC.up}</div>
-        <div style="min-width:0"><div class="tt">${esc(i.titulo)}${o.parcela ? `<span class="tag">${esc(o.parcela)}</span>` : ''}${o.fixo ? '<span class="tag">fixo</span>' : ''}${o.pago ? '<span class="tag" style="color:#5fd373">pago</span>' : ''}${o.pend ? `<span class="tag ${o.pend === 'erro' ? 'err' : 'pend'}">${o.pend === 'erro' ? 'erro ao sincronizar' : 'aguardando sincronizar'}</span>` : ''}</div><div class="mt">${dataBR(o.data)} · ${esc(i.meta)} · ${esc(o.dequem)}</div></div>
+        <div style="min-width:0"><div class="tt">${esc(i.titulo)}${o.parcela ? `<span class="tag">${esc(o.parcela)}</span>` : ''}${o.fixo ? '<span class="tag">fixo</span>' : ''}${o.fatura && o.fatura.slice(0, 7) !== o.data.slice(0, 7) ? `<span class="tag">fatura ${dataBR(o.fatura).slice(0, 5)}</span>` : ''}${o.pago ? '<span class="tag" style="color:#5fd373">pago</span>' : ''}${o.pend ? `<span class="tag ${o.pend === 'erro' ? 'err' : 'pend'}">${o.pend === 'erro' ? 'erro ao sincronizar' : 'aguardando sincronizar'}</span>` : ''}</div><div class="mt">${dataBR(o.data)} · ${esc(i.meta)} · ${esc(o.dequem)}</div></div>
         <div class="vv num">${rec || i.valor < 0 ? '+ ' : '− '}${brl(Math.abs(i.valor)).replace('-', '')}${rec ? `<small>bruto ${brl(o.bruto)} · disponível ${brl(o.disponivel)}</small>` : i.valor < 0 ? '<small>estorno</small>' : o.pago && o.pagoEm ? `<small>pago em ${dataBR(o.pagoEm)}</small>` : ''}</div></button>`;
 }
 /* toque num número do painel: abre a lista do que está por trás dele */
@@ -905,7 +930,7 @@ function abreDetalhe(chave) {
   let ult = '';
   $('#sheet').innerHTML = `<div class="grab"></div><div class="sh-top"><b style="font-size:17px">${esc(titulo)}</b><button class="x" data-act="fecha" aria-label="Fechar">${IC.x}</button></div>
     <div class="det-tot"><span>${itens.length} lançamento${itens.length === 1 ? '' : 's'}${S.pessoa === 'Todos' ? '' : ' · ' + esc(S.pessoa)}</span><b class="num">${brl(tot)}</b></div>
-    ${itens.length ? itens.map(i => { const m = +i.o.data.slice(5, 7) - 1, cab = ano && MESL[m] !== ult ? `<div class="det-mes">${MESL[m]}</div>` : ''; ult = MESL[m]; return cab + itemHTML(i); }).join('') : '<div class="vazio">Nada aqui neste mês.</div>'}`;
+    ${itens.length ? itens.map(i => { const m = +ref(i.o).slice(5, 7) - 1, cab = ano && MESL[m] !== ult ? `<div class="det-mes">${MESL[m]}</div>` : ''; ult = MESL[m]; return cab + itemHTML(i); }).join('') : '<div class="vazio">Nada aqui neste mês.</div>'}`;
   tip.classList.remove('on'); abre();
 }
 function rLista() {
@@ -1129,7 +1154,9 @@ function desenhaForm() {
 function contas() {
   const F = S.form; if (!F || F.tipo === 'fixos' || F.tipo === 'ia') return;
   dicaPontos();
-  const a = $('#f-ano'); if (a) a.textContent = +F.data.slice(0, 4) !== D.ano ? 'Atenção: a data está fora de ' + D.ano + ' e não aparece no painel.' : '';
+  const fat = F.tipo === 'despesa' && !F.fixo ? faturaDe(F.forma, F.data) : '', r0 = fat || F.data;
+  const a = $('#f-ano'); if (a) a.textContent = (fat ? 'Cai na fatura que vence em ' + dataBR(fat) + ' (' + MESL[+fat.slice(5, 7) - 1] + '). ' : '')
+    + (+r0.slice(0, 4) !== D.ano ? 'Atenção: fica fora de ' + D.ano + ' e não aparece no painel.' : '');
   if (F.tipo === 'receita') {
     const K = calcReceita(F), L = (r, v) => v ? `<div><span>${r}</span><span class="num">− ${brl(v)}</span></div>` : '';
     $('#f-calc').innerHTML = `<div><span>Bruto</span><span class="num">${brl(F.valor)}</span></div>${L('Imposto', K.imposto)}${L('Custo dos componentes', K.custoComp)}${L('Repasse, taxas e professor', K.operacao)}${L('INSS, ISSBLU e IRRF', K.holerite)}${L('Outros descontos', F.outros || 0)}
@@ -1177,7 +1204,8 @@ function salva() {
     p = F.id ? api('atualizar', 'receita', o) : api('salvarReceita', o);
   }
   if (F.id && !navigator.onLine) return toast('Sem internet: para editar um lançamento, espere a conexão voltar.', true);
-  envia(novo ? comLimite(p, 45000) : p, +F.data.slice(5, 7) - 1, +F.data.slice(0, 4), novo);
+  const fatS = F.tipo === 'despesa' && !F.fixo ? faturaDe(F.forma, F.data) : '', rS = fatS || F.data;
+  envia(novo ? comLimite(p, 45000) : p, +rS.slice(5, 7) - 1, +rS.slice(0, 4), novo);
 }
 function envia(promessa, mes, ano, novo) {
   if (novo && !navigator.onLine) { promessa.catch(() => {}); return guardaOffline(novo, mes, ano); }
